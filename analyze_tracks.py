@@ -9,7 +9,7 @@ Usage:
 
 Output format in comment tag: "8A Energy 7"
 
-Supported: mp3, flac, m4a/alac/aac, wav.
+Supported: mp3, flac, m4a/alac/aac, wav, aiff.
 A file is treated as already analysed only when its comment matches the
 "<camelot> Energy <n>" shape. Junk comments that ship with downloads (catalog
 numbers, promo URLs, review blurbs) no longer cause a skip. Use --force to
@@ -26,6 +26,7 @@ from mutagen.id3 import ID3, COMM, error as ID3Error
 from mutagen.flac import FLAC
 from mutagen.mp4 import MP4
 from mutagen.wave import WAVE
+from mutagen.aiff import AIFF
 
 # Our own tag looks exactly like "8A Energy 7". Anything else in the comment
 # field (catalog numbers, promo spam, review blurbs that ship with Soulseek
@@ -141,8 +142,10 @@ def read_comment(filepath: str) -> str:
             tags = MP4(filepath)
             vals = tags.get("\xa9cmt")
             return str(vals[0]) if vals else ""
-        elif ext == ".wav":
-            tags = WAVE(filepath).tags
+        elif ext in (".wav", ".aiff", ".aif", ".aifc"):
+            # both carry ID3 in a chunk; mutagen exposes it the same way
+            container = WAVE if ext == ".wav" else AIFF
+            tags = container(filepath).tags
             if tags:
                 for key in tags.keys():
                     if key.startswith("COMM"):
@@ -184,10 +187,12 @@ def write_comment(filepath: str, comment_text: str):
         tags = MP4(filepath)
         tags["\xa9cmt"] = [comment_text]
         tags.save()
-    elif ext == ".wav":
-        # WAV carries ID3 in a RIFF chunk. Without this branch the analysis ran
-        # and the result was thrown away on every WAV in the library.
-        audio = WAVE(filepath)
+    elif ext in (".wav", ".aiff", ".aif", ".aifc"):
+        # WAV carries ID3 in a RIFF chunk, AIFF in an ID3 chunk. Without these
+        # the analysis ran and the result was thrown away on every lossless
+        # file in the library.
+        container = WAVE if ext == ".wav" else AIFF
+        audio = container(filepath)
         if audio.tags is None:
             audio.add_tags()
         for key in list(audio.tags.keys()):
@@ -205,7 +210,8 @@ def collect_files(paths: list[str]) -> list[str]:
     files = []
     # .wav was missing here, so folder scans (which is how dj_grab.py always
     # calls this) silently skipped every WAV in the batch.
-    supported = {".mp3", ".flac", ".m4a", ".aac", ".alac", ".wav"}
+    supported = {".mp3", ".flac", ".m4a", ".aac", ".alac",
+                 ".wav", ".aiff", ".aif", ".aifc"}
     for p in paths:
         p = os.path.expanduser(p)
         if os.path.isdir(p):
