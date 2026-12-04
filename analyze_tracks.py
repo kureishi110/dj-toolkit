@@ -8,16 +8,29 @@ Usage:
     python3 analyze_tracks.py ~/Music/DJ\ Downloads/_incomplete/batch_0505/
 
 Output format in comment tag: "8A Energy 7"
+
+Supported: mp3, flac, m4a/alac/aac, wav.
+A file is treated as already analysed only when its comment matches the
+"<camelot> Energy <n>" shape. Junk comments that ship with downloads (catalog
+numbers, promo URLs, review blurbs) no longer cause a skip. Use --force to
+re-analyse everything regardless.
 """
 
 import sys
 import os
 import glob
 import math
+import re
 import essentia.standard as es
 from mutagen.id3 import ID3, COMM, error as ID3Error
 from mutagen.flac import FLAC
 from mutagen.mp4 import MP4
+from mutagen.wave import WAVE
+
+# Our own tag looks exactly like "8A Energy 7". Anything else in the comment
+# field (catalog numbers, promo spam, review blurbs that ship with Soulseek
+# files) is NOT a previous analysis and must not cause a skip.
+TAG_RE = re.compile(r"^\s*(?:[1-9]|1[0-2])[AB]\s+Energy\s+(?:10|[1-9])\s*$")
 
 # Camelot Wheel mapping from essentia key output
 # essentia returns (key, scale) e.g. ("C", "major") or ("A", "minor")
@@ -111,21 +124,42 @@ def analyze(filepath: str) -> tuple[str, int]:
     return camelot, energy
 
 
-def has_comment(filepath: str) -> bool:
+def read_comment(filepath: str) -> str:
+    """Return the existing comment text, or "" if there is none."""
     ext = os.path.splitext(filepath)[1].lower()
     try:
         if ext == ".mp3":
             tags = ID3(filepath)
-            return any(k.startswith("COMM") for k in tags.keys())
+            for key in tags.keys():
+                if key.startswith("COMM"):
+                    return str(tags[key])
         elif ext == ".flac":
             tags = FLAC(filepath)
-            return bool(tags.get("comment"))
+            vals = tags.get("comment")
+            return str(vals[0]) if vals else ""
         elif ext in (".m4a", ".alac", ".aac"):
             tags = MP4(filepath)
-            return "\xa9cmt" in tags and bool(tags["\xa9cmt"])
+            vals = tags.get("\xa9cmt")
+            return str(vals[0]) if vals else ""
+        elif ext == ".wav":
+            tags = WAVE(filepath).tags
+            if tags:
+                for key in tags.keys():
+                    if key.startswith("COMM"):
+                        return str(tags[key])
     except Exception:
         pass
-    return False
+    return ""
+
+
+def has_energy_tag(filepath: str) -> bool:
+    """True only when the comment is already one of OUR tags ("8A Energy 7").
+
+    Previously this just asked "is the comment field non-empty?", which meant
+    any file arriving with a catalog number or promo URL in its comment was
+    silently skipped and never analysed.
+    """
+    return bool(TAG_RE.match(read_comment(filepath)))
 
 
 def write_comment(filepath: str, comment_text: str):
@@ -150,6 +184,17 @@ def write_comment(filepath: str, comment_text: str):
         tags = MP4(filepath)
         tags["\xa9cmt"] = [comment_text]
         tags.save()
+    elif ext == ".wav":
+        # WAV carries ID3 in a RIFF chunk. Without this branch the analysis ran
+        # and the result was thrown away on every WAV in the library.
+        audio = WAVE(filepath)
+        if audio.tags is None:
+            audio.add_tags()
+        for key in list(audio.tags.keys()):
+            if key.startswith("COMM"):
+                del audio.tags[key]
+        audio.tags.add(COMM(encoding=3, lang="eng", desc="", text=[comment_text]))
+        audio.save()
     else:
         print(f"  SKIP unsupported format: {filepath}")
 
@@ -158,7 +203,9 @@ SKIP_DIRS = {"converted", "_review", "spectrograms"}
 
 def collect_files(paths: list[str]) -> list[str]:
     files = []
-    supported = {".mp3", ".flac", ".m4a", ".aac"}
+    # .wav was missing here, so folder scans (which is how dj_grab.py always
+    # calls this) silently skipped every WAV in the batch.
+    supported = {".mp3", ".flac", ".m4a", ".aac", ".alac", ".wav"}
     for p in paths:
         p = os.path.expanduser(p)
         if os.path.isdir(p):
@@ -205,7 +252,7 @@ def main():
     skipped = 0
     for i, f in enumerate(files, 1):
         name = os.path.basename(f)
-        if not force and has_comment(f):
+        if not force and has_energy_tag(f):
             skipped += 1
             continue
         try:
